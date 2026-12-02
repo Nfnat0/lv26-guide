@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f7f4eb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="LV26 Guide">
+  <title>LV26 Guide</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/lv26-home-180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/lv26-home-192.png">
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f7f4eb;
+      --ink: #172c34;
+      --accent: #a73823;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { background: var(--paper); color: var(--ink); }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: flex;
+      padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+               max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+      font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+    }
+    [hidden] { display: none !important; }
+    main { margin: auto; width: min(100%, 24rem); }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 18px 0;
+      border-block: 3px solid var(--ink);
+      border-bottom-width: 1px;
+    }
+    header img { width: 48px; height: 48px; border-radius: 11px; }
+    h1 {
+      margin: 0;
+      font: 500 clamp(2.25rem, 9vw, 3.25rem)/1.05 Georgia, "Times New Roman", serif;
+      letter-spacing: -.055em;
+    }
+    h1 em { color: var(--accent); }
+    form { margin-top: 28px; }
+    label { display: block; margin-bottom: 8px; font-weight: 650; }
+    input, button { display: block; width: 100%; min-height: 48px; padding: 10px 14px; font: inherit; border-radius: 3px; }
+    input { border: 1px solid #687676; background: #fffdf7; color: var(--ink); }
+    button { border: 1px solid var(--accent); background: var(--accent); color: white; font-weight: 700; cursor: pointer; }
+    button:disabled { cursor: wait; background: #72534c; }
+    :focus-visible { outline: 3px solid #20545b; outline-offset: 3px; }
+    #passHint, #bootMsg { color: #46575a; font-size: .9375rem; }
+    #passHint { margin: 10px 0 22px; }
+    #bootMsg { margin-top: 24px; }
+    #gateMsg { margin: 14px 0 0; color: #8c2b1b; }
+    #gateMsg:empty { margin: 0; }
+  </style>
+</head>
+<body>
+  <main aria-labelledby="gateTitle">
+    <header>
+      <img src="./icons/lv26-home-180.png" width="48" height="48" alt="">
+      <h1 id="gateTitle" lang="en">LV26 <em>Guide</em></h1>
+    </header>
+    <p id="bootMsg" role="status">ガイドを開く準備をしています…</p>
+    <form id="gate" hidden>
+      <label for="pass">パスコード</label>
+      <input id="pass" type="password" name="pass" autocomplete="current-password" enterkeyhint="go" aria-describedby="passHint gateMsg" required>
+      <p id="passHint">一度開くと、この端末ではオフラインでも読めます。</p>
+      <button id="openBtn" type="submit">開く</button>
+      <p id="gateMsg" role="status"></p>
+    </form>
+  </main>
+  <script>
+    const SHELL = 'app-shell-v12';
+    const PLAIN = 'app-plain';
+    const DB_NAME = 'app-local';
+    const gate = document.getElementById('gate');
+    const pass = document.getElementById('pass');
+    const openBtn = document.getElementById('openBtn');
+    const gateMsg = document.getElementById('gateMsg');
+
+    function typeFor(filePath) {
+      const ext = filePath.split('.').pop().toLowerCase();
+      if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+      if (ext === 'png') return 'image/png';
+      if (ext === 'svg') return 'image/svg+xml';
+      if (ext === 'webp') return 'image/webp';
+      return 'application/octet-stream';
+    }
+
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function parsePayload(buf) {
+      const bytes = new Uint8Array(buf);
+      if (bytes.length < 33 + 16 || bytes[0] !== 1) throw new Error('format');
+      const iterations = new DataView(buf).getUint32(1, false);
+      if (iterations < 100000 || iterations > 2000000) throw new Error('format');
+      return {
+        iterations,
+        salt: bytes.slice(5, 21),
+        iv: bytes.slice(21, 33),
+        data: bytes.slice(33)
+      };
+    }
+
+    async function sha256(buf) {
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    async function deriveKey(passcode, salt, iterations) {
+      const material = await crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(passcode),
+        'PBKDF2',
+        false,
+        ['deriveKey']
+      );
+      return crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: new Uint8Array(salt), iterations, hash: 'SHA-256' },
+        material,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt']
+      );
+    }
+
+    async function decryptParsed(parsed, key) {
+      const plain = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: new Uint8Array(parsed.iv) },
+        key,
+        new Uint8Array(parsed.data)
+      );
+      const obj = JSON.parse(new TextDecoder().decode(plain));
+      if (!obj || typeof obj.html !== 'string' || !obj.files) throw new Error('format');
+      const files = {};
+      for (const [filePath, b64] of Object.entries(obj.files)) files[filePath] = b64ToBytes(b64);
+      return { html: obj.html, files };
+    }
+
+    async function openDb() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv');
+        };
+        req.onsuccess = () => {
+          req.result.onversionchange = () => req.result.close();
+          resolve(req.result);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    function idbGet(store, key) {
+      return new Promise((resolve, reject) => {
+        const req = store.get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    function writeState(db, state) {
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction('kv', 'readwrite');
+        const store = tx.objectStore('kv');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+        try {
+          for (const [key, value] of Object.entries(state)) store.put(value, key);
+          if (!state.key) store.delete('key');
+        } catch (err) {
+          tx.abort();
+          reject(err);
+        }
+      });
+    }
+
+    async function loadSaved() {
+      const db = await openDb();
+      try {
+        const store = db.transaction('kv', 'readonly').objectStore('kv');
+        const [html, files] = await Promise.all([idbGet(store, 'html'), idbGet(store, 'files')]);
+        return html && files ? { html, files } : null;
+      } finally {
+        db.close();
+      }
+    }
+
+    async function saveState({ key, ...state }) {
+      const db = await openDb();
+      try {
+        try {
+          await writeState(db, { ...state, key });
+        } catch (err) {
+          if (err?.name !== 'DataCloneError') throw err;
+          // Browsers that cannot save a CryptoKey can still reopen the saved guide.
+          await writeState(db, state);
+        }
+      } finally {
+        db.close();
+      }
+    }
+
+    async function fetchPayload() {
+      try {
+        const res = await fetch('./payload.enc', { cache: 'no-cache' });
+        if (res.ok) return await res.arrayBuffer();
+      } catch (_) {}
+      try {
+        const cache = await caches.open(SHELL);
+        const hit = await cache.match('./payload.enc');
+        if (hit) return await hit.arrayBuffer();
+      } catch (_) {}
+      const err = new Error('offline');
+      err.code = 'offline';
+      throw err;
+    }
+
+    function withForget(html) {
+      const hook = '<script src="./update.js"><' + '/script>';
+      if (html.includes('./update.js')) return html;
+      const at = html.lastIndexOf('</body>');
+      if (at < 0) return html + hook;
+      return html.slice(0, at) + hook + html.slice(at);
+    }
+
+    async function publishPlain(html, files) {
+      const cache = await caches.open(PLAIN);
+      const base = new URL('./', location.href);
+      for (const [filePath, bytes] of Object.entries(files)) {
+        await cache.put(new URL(filePath, base), new Response(bytes, {
+          headers: { 'Content-Type': typeFor(filePath) }
+        }));
+      }
+      await cache.put(new URL('view', base), new Response(withForget(html), {
+        headers: { 'Content-Type': 'text/html; charset=utf-8' }
+      }));
+    }
+
+    function showGate(message) {
+      document.getElementById('bootMsg').hidden = true;
+      gate.hidden = false;
+      openBtn.disabled = false;
+      openBtn.textContent = '開く';
+      gateMsg.textContent = message || '';
+    }
+
+    async function ensureController() {
+      if (!('serviceWorker' in navigator)) throw new Error('storage');
+      await navigator.serviceWorker.register('./sw.js');
+      if (navigator.serviceWorker.controller) return;
+      await new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          navigator.serviceWorker.removeEventListener('controllerchange', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, 15000);
+        navigator.serviceWorker.addEventListener('controllerchange', finish);
+        if (navigator.serviceWorker.controller) finish();
+      });
+      if (!navigator.serviceWorker.controller) throw new Error('storage');
+    }
+
+    async function openSaved(saved) {
+      const cache = await caches.open(PLAIN);
+      const view = new URL('view', new URL('./', location.href));
+      if (!(await cache.match(view))) await publishPlain(saved.html, saved.files);
+      location.replace(view.href);
+    }
+
+    gate.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const passcode = pass.value;
+      if (!passcode) return;
+      openBtn.disabled = true;
+      openBtn.textContent = '開いています…';
+      gateMsg.textContent = '';
+      let decoded, key, hash;
+      try {
+        const buf = await fetchPayload();
+        const parsed = parsePayload(buf);
+        key = await deriveKey(passcode, parsed.salt, parsed.iterations);
+        decoded = await decryptParsed(parsed, key);
+        hash = await sha256(buf);
+      } catch (err) {
+        showGate(err?.code === 'offline'
+          ? '初回はオンラインで開いてください。'
+          : 'ガイドを解除できませんでした。パスコードを確認してください。');
+        return;
+      }
+      pass.value = '';
+      try {
+        await ensureController();
+        if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+        await saveState({ key, hash, html: decoded.html, files: decoded.files });
+        await publishPlain(decoded.html, decoded.files);
+        location.replace(new URL('./view', location.href).pathname);
+      } catch (_) {
+        showGate('このブラウザでガイドを保存できません。通常のSafari、またはホーム画面のアイコンから開き直してください。');
+      }
+    });
+
+    async function boot() {
+      try {
+        await ensureController();
+      } catch (_) {
+        showGate('オフライン用の準備ができません。オンラインでアプリを開き直してください。');
+        return;
+      }
+      let saved = null;
+      try { saved = await loadSaved(); } catch (_) {}
+      if (saved && saved.html && saved.files) {
+        try {
+          await openSaved(saved);
+          return;
+        } catch (_) {
+          showGate('保存済みのガイドを開けません。オンラインで開き直してください。');
+          return;
+        }
+      }
+      showGate();
+    }
+
+    boot();
+  </script>
+</body>
+</html>
